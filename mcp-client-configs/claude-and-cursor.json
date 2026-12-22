@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "label-docuforge": {
+      "url": "https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf",
+      "headers": {
+        "Authorization": "Bearer YOUR_APIFY_API_TOKEN"
+      }
+    }
+  }
+}
