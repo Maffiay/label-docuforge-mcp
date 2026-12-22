@@ -1,0 +1,153 @@
+{
+  "name": "EDI 856 ASN to Retail-Compliant GS1-128 & Zebra ZPL Carton Print Queue",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Label & DocuForge — EDI 856 ASN to GS1-128 & Zebra .zpl Carton Labels\n\n**Built for Walmart, Amazon FBA, Target & 3PL Suppliers:** Converts parsed EDI 856 Advance Ship Notice (ASN) carton JSON into Mod-10 verified **SSCC-18 / GS1-128 4x6 PDF labels** AND ready-to-print **Zebra `.zpl` streams** with GS1 Digital Link QR codes.\n\n**Setup (2 minutes):**\n1. Create a free Apify account ($5/mo free credits = ~1,250 carton labels): https://apify.com/recallradar-hq/label-docuforge-zpl-pdf\n2. Replace `YOUR_APIFY_API_TOKEN` in the **Compile GS1-128 Carton Pack** node.\n3. Pipe your EDI 856 parser output directly into the **Receive EDI 856 ASN Cartons** webhook.",
+        "height": 320,
+        "width": 540,
+        "color": 5
+      },
+      "id": "sticky-edi856-gs1",
+      "name": "Setup Guide — EDI 856 to GS1-128",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-260, -180]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "edi-856-asn-to-gs1-cartons",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-edi-856",
+      "name": "Receive EDI 856 ASN Cartons",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 220],
+      "webhookId": "edi-856-asn-to-gs1-cartons"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst rawCartons = Array.isArray(body.cartons) && body.cartons.length > 0\n  ? body.cartons\n  : [{\n      sscc: '00614141123456789',\n      gtin: '00012345678905',\n      batchLot: 'LOT2026B',\n      expiryDate: '271231',\n      quantity: 24,\n      poNumber: body.poNumber || 'PO-WALMART-9921',\n      shipFrom: body.shipFrom || 'SUPPLIER DC, ONTARIO CA 91761',\n      shipTo: body.shipTo || 'RETAIL DC #6012, BENTONVILLE AR 72716',\n      productName: 'RETAIL MASTER CASE PACK',\n      sku: 'SKU-CASE-01'\n    }];\n\nreturn [{\n  json: {\n    shipmentId: body.shipmentId || `ASN-${Date.now()}`,\n    cartons: rawCartons\n  }\n}];"
+      },
+      "id": "code-map-edi856",
+      "name": "Map EDI 856 Packs to GS1 Cartons",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/gs1/carton",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_APIFY_API_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ cartons: $json.cartons, includeBase64: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "http-compile-gs1-pack",
+      "name": "Compile GS1-128 Carton Pack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [540, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-mod10-ok",
+              "leftValue": "={{ $json.summary && $json.summary.mod10_verified === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-mod10-verified",
+      "name": "Confirm GS1 Mod-10 Verified",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [800, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ shipmentId: $('Map EDI 856 Packs to GS1 Cartons').item.json.shipmentId, cartonCount: $json.summary.carton_count, mod10Verified: $json.summary.mod10_verified, combinedZpl: $json.combined_zpl, pdfBase64: $json.pdf_base64, digitalLinks: ($json.cartons || []).map(c => c.gs1_digital_link_uri) }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-gs1-pack",
+      "name": "Return Verified ZPL & 4x6 Carton PDF",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1060, 220]
+    }
+  ],
+  "connections": {
+    "Receive EDI 856 ASN Cartons": {
+      "main": [
+        [{ "node": "Map EDI 856 Packs to GS1 Cartons", "type": "main", "index": 0 }]
+      ]
+    },
+    "Map EDI 856 Packs to GS1 Cartons": {
+      "main": [
+        [{ "node": "Compile GS1-128 Carton Pack", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compile GS1-128 Carton Pack": {
+      "main": [
+        [{ "node": "Confirm GS1 Mod-10 Verified", "type": "main", "index": 0 }]
+      ]
+    },
+    "Confirm GS1 Mod-10 Verified": {
+      "main": [
+        [{ "node": "Return Verified ZPL & 4x6 Carton PDF", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "edi-856" },
+    { "name": "gs1-128" },
+    { "name": "sscc-18" },
+    { "name": "zebra-zpl" },
+    { "name": "apify" }
+  ]
+}

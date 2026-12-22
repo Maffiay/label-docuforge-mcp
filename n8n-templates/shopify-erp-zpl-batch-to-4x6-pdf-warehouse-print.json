@@ -1,0 +1,206 @@
+{
+  "name": "Shopify / ERP Fulfillment: Batch ZPL Thermal Labels to Merged 4x6 PDF Print Queue",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Label & DocuForge — Batch ZPL to Merged 4x6 PDF (Zero Labelary 429 Limits)\n\n**Why this workflow exists:** n8n Cloud sandboxes block local binary label renderers, and the free public Labelary API rate-limits at 3 req/sec (HTTP 429) while transmitting customer shipping addresses to a third-party server.\n\n**Setup (2 minutes):**\n1. Create a free Apify account ($5/mo free credit = ~1,250 thermal labels/mo): https://apify.com/recallradar-hq/label-docuforge-zpl-pdf\n2. Copy your Apify Personal API Token from **Apify Console -> Settings -> API & Integrations**.\n3. In **Compile Batch ZPL to 4x6 PDF**, add Header Auth (`Authorization: Bearer YOUR_APIFY_TOKEN`).\n4. Point your Shopify / ShipStation / ERP webhook to the **Receive Fulfillment Batch** trigger node and connect your warehouse print endpoint (PrintNode / Google Drive / Slack).",
+        "height": 340,
+        "width": 520,
+        "color": 4
+      },
+      "id": "sticky-onboarding-zpl",
+      "name": "Setup Guide — Label & DocuForge",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-260, -180]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "warehouse-zpl-batch-print",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-erp-zpl",
+      "name": "Receive ERP / Shopify ZPL Batch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 220],
+      "webhookId": "warehouse-zpl-batch-print"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst rawLabels = Array.isArray(body.zplBatch)\n  ? body.zplBatch\n  : (typeof body.zpl === 'string' && body.zpl.trim() ? [body.zpl] : []);\n\nif (rawLabels.length === 0) {\n  throw new Error('Payload must contain zpl (string) or zplBatch (string[]).');\n}\n\nreturn [{\n  json: {\n    batchId: body.batchId || `BATCH-${Date.now()}`,\n    printerId: body.printerId || 'WAREHOUSE-ZEBRA-01',\n    dpi: Number(body.dpi) === 300 ? 300 : 203,\n    labelSize: body.labelSize || '4x6',\n    zplBatch: rawLabels,\n    labelCount: rawLabels.length\n  }\n}];"
+      },
+      "id": "code-normalize-zpl",
+      "name": "Normalize ZPL Batch Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/zpl/render?rawBinary=true",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_APIFY_API_TOKEN"
+            },
+            {
+              "name": "Accept",
+              "value": "application/pdf"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ zplBatch: $json.zplBatch, labelSize: $json.labelSize, dpi: $json.dpi, outputFormat: 'pdf', mergeToSinglePdf: true }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "http-compile-zpl",
+      "name": "Compile Batch ZPL to 4x6 PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-binary-exists",
+              "leftValue": "={{ Boolean($binary && $binary.data) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-pdf-compiled",
+      "name": "Verify Merged PDF Ready",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [780, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.printnode.com/printjobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_PRINTNODE_API_KEY_BASE64"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ printerId: $('Normalize ZPL Batch Payload').item.json.printerId, title: 'Batch ' + $('Normalize ZPL Batch Payload').item.json.batchId, contentType: 'pdf_base64', content: $binary.data.data, source: 'Label & DocuForge n8n Print Queue' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "http-push-printer",
+      "name": "Push 4x6 PDF to Warehouse Printer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1040, 140],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "respondWith": "binary",
+        "responseDataSource": "set",
+        "inputFieldName": "data",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/pdf"
+              },
+              {
+                "name": "X-Compiled-By",
+                "value": "Label-DocuForge-Offline-Engine"
+              }
+            ]
+          }
+        }
+      },
+      "id": "respond-pdf-binary",
+      "name": "Return Merged 4x6 Print PDF",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1040, 320]
+    }
+  ],
+  "connections": {
+    "Receive ERP / Shopify ZPL Batch": {
+      "main": [
+        [{ "node": "Normalize ZPL Batch Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize ZPL Batch Payload": {
+      "main": [
+        [{ "node": "Compile Batch ZPL to 4x6 PDF", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compile Batch ZPL to 4x6 PDF": {
+      "main": [
+        [{ "node": "Verify Merged PDF Ready", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verify Merged PDF Ready": {
+      "main": [
+        [
+          { "node": "Push 4x6 PDF to Warehouse Printer", "type": "main", "index": 0 },
+          { "node": "Return Merged 4x6 Print PDF", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "logistics" },
+    { "name": "zpl" },
+    { "name": "ecommerce" },
+    { "name": "pdf" },
+    { "name": "apify" }
+  ]
+}

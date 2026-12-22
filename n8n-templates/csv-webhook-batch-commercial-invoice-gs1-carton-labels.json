@@ -1,0 +1,208 @@
+{
+  "name": "CSV / Webhook Batch: Auto-Fill Commercial Invoices & Generate GS1-128 Carton Labels",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Label & DocuForge — Batch Commercial Invoice PDF + GS1-128 Carton Labels\n\n**What this workflow automates:** Takes an inbound order/ASN JSON or CSV payload (including EDI 856 shipment rows), validates GS1 Mod-10 SSCC-18 & GTIN-14 check digits to compile 4x6 GS1-128 carton PDFs + Zebra `.zpl`, AND silently batch-fills & flattens your AcroForm Commercial Invoice / Customs Packing List PDF.\n\n**Setup (2 minutes):**\n1. Get $5/mo free Apify credits (~1,250 documents/mo): https://apify.com/recallradar-hq/label-docuforge-zpl-pdf\n2. Replace `YOUR_APIFY_API_TOKEN` in both HTTP Request nodes.\n3. Pro tip: Call `POST /api/v1/acroform/inspect` first (0 document fees!) to discover exact field names in your own PDF invoice template.",
+        "height": 340,
+        "width": 540,
+        "color": 6
+      },
+      "id": "sticky-onboarding-gs1-acroform",
+      "name": "Setup Guide — Invoice & GS1 Carton Suite",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-260, -180]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "customs-invoice-and-gs1-cartons",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-asn-csv",
+      "name": "Receive Shipment CSV / Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 220],
+      "webhookId": "customs-invoice-and-gs1-cartons"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst cartons = Array.isArray(body.cartons) && body.cartons.length > 0\n  ? body.cartons\n  : [{\n      sscc: body.sscc || '00614141123456789',\n      gtin: body.gtin || '00012345678905',\n      batchLot: body.batchLot || 'LOT2026A',\n      expiryDate: body.expiryDate || '271231',\n      quantity: body.quantity || 24,\n      poNumber: body.poNumber || 'PO-2026-88412',\n      shipFrom: body.shipFrom || 'ACME 3PL WAREHOUSE, ONTARIO CA',\n      shipTo: body.shipTo || 'AMAZON FBA DC #402, SEATTLE WA',\n      productName: body.productName || 'COMMERCIAL LED LAMP CASE',\n      sku: body.sku || 'SKU-LED-402'\n    }];\n\nreturn [{\n  json: {\n    cartons,\n    pdfBase64: body.pdfBase64 || '',\n    csvData: body.csvData || '',\n    rows: Array.isArray(body.invoiceRows) ? body.invoiceRows : [],\n    flatten: body.flatten !== false\n  }\n}];"
+      },
+      "id": "code-prepare-shipment",
+      "name": "Prepare GS1 Cartons & Invoice Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/gs1/carton",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_APIFY_API_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ cartons: $json.cartons, includeBase64: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "http-gs1-carton",
+      "name": "Compile GS1-128 Carton Labels (PDF + ZPL + SVG)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [540, 120]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-pdf-template",
+              "leftValue": "={{ String($json.pdfBase64 || '').length > 20 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-has-invoice-pdf",
+      "name": "Has Fillable Invoice PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [540, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/acroform/fill",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_APIFY_API_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ pdfBase64: $json.pdfBase64, rows: $json.rows, csvData: $json.csvData, flatten: $json.flatten, mergeToSinglePdf: true, includeBase64: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "http-fill-acroform",
+      "name": "Batch Fill & Flatten Commercial Invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [820, 320]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "merge-pack-docs",
+      "name": "Merge GS1 Cartons & Flattened Invoices",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1080, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'compiled', gs1_summary: $('Compile GS1-128 Carton Labels (PDF + ZPL + SVG)').item.json.summary, combined_zpl: $('Compile GS1-128 Carton Labels (PDF + ZPL + SVG)').item.json.combined_zpl, gs1_pdf_base64: $('Compile GS1-128 Carton Labels (PDF + ZPL + SVG)').item.json.pdf_base64, invoice_batch: $json.summary || null, invoice_pdf_base64: $json.merged_pdf_base64 || null }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-shipment-bundle",
+      "name": "Return Compiled Shipping Document Pack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 220]
+    }
+  ],
+  "connections": {
+    "Receive Shipment CSV / Webhook": {
+      "main": [
+        [{ "node": "Prepare GS1 Cartons & Invoice Rows", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare GS1 Cartons & Invoice Rows": {
+      "main": [
+        [
+          { "node": "Compile GS1-128 Carton Labels (PDF + ZPL + SVG)", "type": "main", "index": 0 },
+          { "node": "Has Fillable Invoice PDF?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Compile GS1-128 Carton Labels (PDF + ZPL + SVG)": {
+      "main": [
+        [{ "node": "Merge GS1 Cartons & Flattened Invoices", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Fillable Invoice PDF?": {
+      "main": [
+        [{ "node": "Batch Fill & Flatten Commercial Invoices", "type": "main", "index": 0 }],
+        [{ "node": "Merge GS1 Cartons & Flattened Invoices", "type": "main", "index": 1 }]
+      ]
+    },
+    "Batch Fill & Flatten Commercial Invoices": {
+      "main": [
+        [{ "node": "Merge GS1 Cartons & Flattened Invoices", "type": "main", "index": 1 }]
+      ]
+    },
+    "Merge GS1 Cartons & Flattened Invoices": {
+      "main": [
+        [{ "node": "Return Compiled Shipping Document Pack", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "gs1-128" },
+    { "name": "customs" },
+    { "name": "pdf-forms" },
+    { "name": "warehouse" },
+    { "name": "apify" }
+  ]
+}
