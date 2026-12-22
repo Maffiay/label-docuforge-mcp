@@ -1,0 +1,27 @@
+# Label & DocuForge MCP Server — Offline ZPL Thermal Labels, GS1-128 & AcroForm PDF
+
+Hosted Streamable HTTP MCP Server powered by [Apify](https://apify.com/recallradar-hq/label-docuforge-zpl-pdf) (`$5/month` free Apify credits included).
+
+## Hosted MCP Endpoint
+
+```
+https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf
+```
+
+## Available MCP Tools
+
+1. **`render_zpl_labels`** — Compile Zebra ZPL II (`^XA/^XZ`, `^FO/^FT`, `^A0/^AD`, `^GB`, `^BC`, `^BQ`, `^BX`, `^GF`, `^FR`, `^PQ`) into 203/300 DPI PNGs and merged 4×6/4×8/2×1 printable PDFs 100% offline in memory (zero Labelary 429 rate limits, zero PII leaks).
+2. **`generate_gs1_carton_label`** — Strict GS1 Mod-10 check digit validation for `(00)` SSCC-18 and `(01)` GTIN-14 plus `(10)` Lot, `(17)` Expiry, `(21)` Serial. Outputs Vector SVG, PNG, Zebra `.zpl`, GS1 Digital Link QR, and 4×6 PDF.
+3. **`inspect_pdf_form`** — Free field-discovery hook (`0` document compilation charges) inspecting any fillable AcroForm PDF and generating JSON/CSV fill templates.
+4. **`batch_fill_pdf_form`** — Batch-fill text fields, checkboxes, dropdowns, and radio groups from JSON or CSV rows with tamper-proof `flatten: true` locking.
+
+## Connect Claude Desktop / Cursor / Windsurf
+
+See [`mcp-client-configs/claude-and-cursor.json`](./mcp-client-configs/claude-and-cursor.json).
+
+## Free n8n Cloud Workflows
+
+Import directly from `n8n-templates/`:
+- `shopify-erp-zpl-batch-to-4x6-pdf-warehouse-print.json`
+- `csv-webhook-batch-commercial-invoice-gs1-carton-labels.json`
+- `edi-856-asn-to-gs1-128-zpl-carton-labels.json`

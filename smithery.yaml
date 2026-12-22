@@ -1,0 +1,9 @@
+name: label-docuforge-mcp
+displayName: Label & DocuForge — ZPL Thermal Label, GS1-128 & AcroForm PDF MCP
+description: >-
+  High-speed offline Zebra ZPL II thermal shipping label renderer (PNG + merged 4x6/4x8/2x1 PDF with zero Labelary 429 limits),
+  strict GS1 Mod-10 SSCC-18 / GS1-128 carton label compiler, and AcroForm PDF inspector & batch filler.
+homepage: https://apify.com/recallradar-hq/label-docuforge-zpl-pdf
+remote:
+  url: https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf
+  transport: streamable-http

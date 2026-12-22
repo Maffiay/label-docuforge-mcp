@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.maffiay/label-docuforge-mcp",
+  "description": "Offline Zebra ZPL II thermal label compiler (4x6 PDF/PNG, zero Labelary 429 limits), Mod-10 verified GS1-128 & SSCC-18 carton labels, and AcroForm PDF batch filler via Apify Hosted MCP.",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf"
+    }
+  ]
+}
