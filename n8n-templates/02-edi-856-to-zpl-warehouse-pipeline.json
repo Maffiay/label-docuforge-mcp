@@ -1,0 +1,810 @@
+{
+  "name": "EDI X12 856 ASN to ZPL 4x6 PDF/PNG Warehouse Label Pipeline (EDI Bridge + Label & DocuForge)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "### How it works\nThis dual-engine 3PL warehouse pipeline ingests ANSI X12 **856 Advance Ship Notices (ASN)** from a **Webhook** or scheduled **SFTP** trading-partner drop, parses and audits the interchange via **EDI Supply-Chain Bridge** (`POST /api/v1/parse`, verifying SE01 segment counts, CTT HL counts, and GS1 Mod-10 SSCC-18 check digits while auto-generating an X12 `997` ACK), and branches automatically. Failing ASNs route to an **Exception Quarantine** path (AWS S3 quarantine artifact + Slack chargeback alert + HTTP 422). Passing ASNs split every carton into rate-limited batches, render raw binary 4x6 thermal PDFs via **Label & DocuForge** (`POST /api/v1/zpl/render?rawBinary=true`), archive each PDF to **Google Drive** and **AWS S3**, and alert warehouse ops on **Slack**.\n\n### Setup\n1. Create a free Apify account (**$5/month free credits** powers both Actors with 1 token!): https://apify.com/recallradar-hq/edi-supply-chain-bridge and https://apify.com/recallradar-hq/label-docuforge-zpl-pdf\n2. Add 1 **HTTP Header Auth** credential (`Authorization: Bearer YOUR_APIFY_TOKEN`) and assign it to both Apify HTTP Request nodes.\n3. Connect your **SFTP**, **Google Drive**, **AWS S3**, and **Slack** credentials.\n\n### Customization\nSwap `outputFormat: \"pdf\"` + `Accept: image/png` on the Label & DocuForge node to archive PNG label previews, or replace SFTP with Email (IMAP) for emailed trading-partner `.edi` attachments.",
+        "height": 380,
+        "width": 780,
+        "color": 1
+      },
+      "id": "edi-note-overview",
+      "name": "Sticky Note — Overview & Dual-Engine Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [140, -360]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 1–2: EDI 856 Ingestion & Chargeback Audit (Meter #1)\nAccepts raw ANSI X12 `856` via real-time **Webhook** or **SFTP** poll. Calls `https://recallradar-hq--edi-supply-chain-bridge.apify.actor/api/v1/parse` (`autoGenerate997: true`), then strictly checks `overall_audit_status === 'PASS'`, zero `SE01_SEGMENT_COUNT_MISMATCH` errors, `ctt_hl_count === computed_hl_count`, and Mod-10 SSCC-18 validity before printing.",
+        "height": 380,
+        "width": 820,
+        "color": 7
+      },
+      "id": "edi-note-stage12",
+      "name": "Sticky Note — EDI Parse & Segment Audit",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [980, -360]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 3–4: ZPL-to-4x6-PDF Render (Meter #2), Dual Archive & Quarantine\n- **Valid ASN**: Splits cartons into 5-item batches -> calls `https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/zpl/render?rawBinary=true` (zero Labelary 429 limits, zero PII leaks) -> archives binary 4x6 PDFs to **Google Drive** & **AWS S3** -> posts **Slack** warehouse manifest.\n- **Failed ASN**: Quarantines error JSON to S3, alerts `#warehouse-edi-exceptions`, and returns HTTP `422` with chargeback exposure.",
+        "height": 380,
+        "width": 860,
+        "color": 7
+      },
+      "id": "edi-note-stage34",
+      "name": "Sticky Note — ZPL Binary Render & Exception Quarantine",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1860, -360]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 5: Error Trigger & Supply-Chain On-Call Escalation\nCatches unexpected transport, SFTP auth, Apify HTTP 402/5xx, or S3/Drive storage failures and posts actionable incident context to `#supply-chain-oncall`.",
+        "height": 180,
+        "width": 780,
+        "color": 3
+      },
+      "id": "edi-note-error",
+      "name": "Sticky Note — Error Recovery Branch",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [140, 1380]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "edi-856-asn-warehouse-pipeline",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "edi-webhook-001",
+      "name": "Webhook — Ingest EDI 856 ASN",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [140, 360],
+      "webhookId": "edi-856-asn-warehouse-pipeline"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "edi-schedule-002",
+      "name": "Schedule Trigger — Poll SFTP Every 15m",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [140, 620]
+    },
+    {
+      "parameters": {
+        "protocol": "sftp",
+        "operation": "download",
+        "path": "/inbound/edi/856/latest-asn.edi",
+        "binaryPropertyName": "ediFile"
+      },
+      "id": "edi-sftp-003",
+      "name": "SFTP — Download Inbound EDI 856 File",
+      "type": "n8n-nodes-base.sftp",
+      "typeVersion": 1,
+      "position": [420, 620]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst bin = item.binary?.ediFile || item.binary?.data;\nlet rawEdi = '';\nif (bin && bin.data) {\n  rawEdi = Buffer.from(bin.data, 'base64').toString('utf8');\n}\nreturn [{\n  json: {\n    rawEdi,\n    sourceChannel: 'sftp',\n    fileName: bin?.fileName || 'latest-asn.edi',\n    fromWebhook: false,\n  },\n}];"
+      },
+      "id": "edi-code-sftp-004",
+      "name": "Extract Raw EDI From SFTP Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 620]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst fromWebhook = Boolean(input.headers && input.body !== undefined);\nlet rawEdi = '';\n\nif (fromWebhook) {\n  if (typeof input.body === 'string') {\n    rawEdi = input.body;\n  } else if (typeof input.body?.edi === 'string') {\n    rawEdi = input.body.edi;\n  } else if (typeof input.body?.rawEdi === 'string') {\n    rawEdi = input.body.rawEdi;\n  }\n} else {\n  rawEdi = String(input.rawEdi || input.edi || '');\n}\n\nrawEdi = rawEdi.replace(/^\\uFEFF/, '').trim();\nif (!rawEdi || !rawEdi.startsWith('ISA')) {\n  throw new Error('Inbound payload is empty or missing ANSI X12 ISA header.');\n}\n\nreturn [{\n  json: {\n    rawEdi,\n    sourceChannel: fromWebhook ? 'webhook' : (input.sourceChannel || 'sftp'),\n    fileName: input.fileName || 'webhook-856-asn.edi',\n    fromWebhook,\n    driveFolderId: String(input.body?.driveFolderId || 'REPLACE_WITH_GOOGLE_DRIVE_FOLDER_ID'),\n    s3ArchiveBucket: String(input.body?.s3ArchiveBucket || 'warehouse-shipping-labels'),\n    s3QuarantineBucket: String(input.body?.s3QuarantineBucket || 'warehouse-edi-quarantine'),\n    warehouseSlackChannel: String(input.body?.warehouseSlackChannel || '#warehouse-print-ops'),\n    exceptionSlackChannel: String(input.body?.exceptionSlackChannel || '#warehouse-edi-exceptions'),\n  },\n}];"
+      },
+      "id": "edi-code-norm-005",
+      "name": "Normalize Inbound EDI 856 Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--edi-supply-chain-bridge.apify.actor/api/v1/parse",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ edi: $json.rawEdi, autoGenerate997: true, includeRawSegments: false }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "edi-http-parse-006",
+      "name": "EDI Supply-Chain Bridge — Parse & Audit X12 856",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1260, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Normalize Inbound EDI 856 Payload').first().json;\nconst resp = $input.first().json || {};\nconst tx = Array.isArray(resp.transactions) ? resp.transactions[0] : null;\nconst doc = tx?.document || {};\nconst audit = tx?.compliance_audit || {};\nconst auditErrors = Array.isArray(audit.errors) ? audit.errors : [];\nconst summary = doc.summary || {};\n\nconst quarantineReasons = [];\nif (!tx) quarantineReasons.push('NO_X12_TRANSACTION_PARSED');\nif (tx && tx.transaction_set_id !== '856') {\n  quarantineReasons.push(`EXPECTED_X12_856_GOT_${tx.transaction_set_id}`);\n}\nif (resp.overall_audit_status !== 'PASS' || tx?.audit_status !== 'PASS' || Number(tx?.error_count || 0) > 0) {\n  quarantineReasons.push('EDI_COMPLIANCE_AUDIT_FAILED');\n}\nif (summary.ctt_hl_count !== null && summary.ctt_hl_count !== undefined && Number(summary.ctt_hl_count) !== Number(summary.computed_hl_count)) {\n  quarantineReasons.push(`CTT_HL_MISMATCH_DECLARED_${summary.ctt_hl_count}_COMPUTED_${summary.computed_hl_count}`);\n}\n\nconst rawCartons = Array.isArray(doc.cartons) ? doc.cartons : [];\nconst labelPayloads = Array.isArray(tx?.carton_label_payloads) ? tx.carton_label_payloads : [];\nif (rawCartons.length === 0) {\n  quarantineReasons.push('ZERO_PACK_CARTONS_IN_856_HL_TREE');\n}\n\nconst cleanZpl = (s, max = 44) => String(s || '').replace(/[\\^~\\r\\n]/g, ' ').trim().slice(0, max);\nconst shipmentId = doc.shipment_id || tx?.document_number || `ASN-${Date.now()}`;\nconst poNumber = doc.po_number || tx?.po_number || 'PO-UNKNOWN';\nconst shipFrom = doc.parties?.ship_from?.formatted_address || doc.parties?.vendor?.formatted_address || 'SUPPLIER FULFILLMENT CENTER';\nconst shipTo = doc.parties?.ship_to?.formatted_address || doc.parties?.buyer?.formatted_address || 'RETAIL DISTRIBUTION CENTER';\n\nconst validCartons = [];\nfor (let idx = 0; idx < rawCartons.length; idx += 1) {\n  const c = rawCartons[idx];\n  const payload = labelPayloads[idx] || {};\n  const sscc = String(c.sscc_18 || payload.sscc || '').trim();\n  if (!sscc || c.sscc_mod10_valid === false) {\n    quarantineReasons.push(`INVALID_OR_MISSING_SSCC18_AT_CARTON_${idx + 1}`);\n    continue;\n  }\n  const firstItem = (c.items && c.items[0]) || {};\n  const gtin14 = String(firstItem.gtin_14 || payload.gtin || '').trim();\n  const sku = String(firstItem.sku || payload.sku || 'MIXED-SKU').trim();\n  const qty = Number(payload.quantity || firstItem.quantity_shipped || 0);\n  const desc = cleanZpl(firstItem.description || payload.productName || 'MASTER CARTON SHIPMENT', 42);\n  const ctnIdx = `${idx + 1} OF ${rawCartons.length}`;\n\n  const zpl = [\n    '^XA',\n    '^PW812',\n    '^LL1218',\n    '^LH0,0',\n    '^FO20,20^GB772,1158,4^FS',\n    '^FO24,24^GB764,64,64^FS',\n    '^FO42,40^FR^A0N,34,34^FDEDI 856 GS1-128 CARTON LABEL^FS',\n    `^FO610,44^FR^A0N,26,26^FDCTN ${ctnIdx}^FS`,\n    `^FO40,108^A0N,22,22^FDFROM: ${cleanZpl(shipFrom, 46)}^FS`,\n    '^FO20,146^GB772,3,3^FS',\n    `^FO40,164^A0N,26,26^FDTO: ${cleanZpl(shipTo, 44)}^FS`,\n    '^FO20,214^GB772,4,4^FS',\n    `^FO40,234^A0N,28,28^FD${desc}^FS`,\n    `^FO40,276^A0N,24,24^FDASN: ${cleanZpl(shipmentId, 24)}   PO: ${cleanZpl(poNumber, 24)}^FS`,\n    `^FO40,312^A0N,24,24^FDSKU: ${cleanZpl(sku, 24)}   QTY: ${qty} EA^FS`,\n    gtin14 ? `^FO40,348^A0N,24,24^FDGTIN (01): ${gtin14}^FS` : '',\n    `^FO600,234^BQN,2,4^FDMA,https://id.gs1.org/00/${sscc}^FS`,\n    '^FO20,440^GB772,4,4^FS',\n    '^FO40,470^A0N,26,26^FDSSCC-18 SERIAL SHIPPING CONTAINER CODE^FS',\n    '^BY3,2,220',\n    `^FO55,516^BCN,220,Y,N,N^FD>;>800${sscc}^FS`,\n    `^FO40,780^A0N,26,26^FD(00) ${sscc}^FS`,\n    '^FO20,1110^GB772,3,3^FS',\n    '^FO40,1128^A0N,20,20^FDEDI BRIDGE + LABEL & DOCUFORGE | MOD-10 VERIFIED^FS',\n    '^PQ1',\n    '^XZ',\n  ].filter(Boolean).join('\\n');\n\n  validCartons.push({\n    shipmentId,\n    poNumber,\n    cartonNumber: ctnIdx,\n    sscc_18: sscc,\n    gtin_14: gtin14,\n    sku,\n    quantity: qty,\n    zpl,\n    driveFolderId: ctx.driveFolderId,\n    s3ArchiveBucket: ctx.s3ArchiveBucket,\n  });\n}\n\nconst auditPassed = quarantineReasons.length === 0 && validCartons.length > 0;\n\nreturn [{\n  json: {\n    auditPassed,\n    quarantineReasons,\n    shipmentId,\n    poNumber,\n    sourceChannel: ctx.sourceChannel,\n    fileName: ctx.fileName,\n    fromWebhook: ctx.fromWebhook,\n    overallAuditStatus: resp.overall_audit_status || 'FAILED',\n    transactionSetId: tx?.transaction_set_id || 'UNKNOWN',\n    hlCountDeclared: summary.ctt_hl_count ?? null,\n    hlCountComputed: summary.computed_hl_count ?? 0,\n    cartonCount: validCartons.length,\n    estimatedChargebackUsd: Number(tx?.estimated_chargeback_exposure_usd || 0),\n    complianceErrors: auditErrors,\n    ack997Status: resp.ack_997?.ack_status || tx?.ack_997_status || 'UNAVAILABLE',\n    ack997Edi: resp.ack_997?.ack_997_edi || tx?.ack_997_edi || '',\n    s3QuarantineBucket: ctx.s3QuarantineBucket,\n    warehouseSlackChannel: ctx.warehouseSlackChannel,\n    exceptionSlackChannel: ctx.exceptionSlackChannel,\n    cartons: validCartons,\n  },\n}];"
+      },
+      "id": "edi-code-validate-007",
+      "name": "Validate Segment Counts & Extract Carton SSCC/GTIN",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 480]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "edi-cond-audit-pass",
+              "leftValue": "={{ $json.auditPassed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "edi-if-audit-008",
+      "name": "IF — Segment Audit & SSCC Validation Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1820, 480]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "cartons",
+        "options": {}
+      },
+      "id": "edi-splitout-009",
+      "name": "Split Out Valid Cartons",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [2120, 340]
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      },
+      "id": "edi-batch-010",
+      "name": "SplitInBatches — Render 5 Cartons Per Batch",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [2400, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://recallradar-hq--label-docuforge-zpl-pdf.apify.actor/api/v1/zpl/render",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "rawBinary",
+              "value": "true"
+            },
+            {
+              "name": "labelSize",
+              "value": "4x6"
+            },
+            {
+              "name": "dpi",
+              "value": "203"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ zpl: $json.zpl, outputFormat: 'pdf', labelSize: '4x6', dpi: 203, mergeToSinglePdf: true }) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "edi-http-zpl-011",
+      "name": "Label & DocuForge — Render ZPL to 4x6 PDF (Raw Binary)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2700, 260],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "={{ $('SplitInBatches — Render 5 Cartons Per Batch').item.json.shipmentId + '_SSCC_' + $('SplitInBatches — Render 5 Cartons Per Batch').item.json.sscc_18 + '_4x6.pdf' }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $('SplitInBatches — Render 5 Cartons Per Batch').item.json.driveFolderId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "edi-gdrive-012",
+      "name": "Google Drive — Archive 4x6 Carton PDF",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [3000, 160]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "bucketName": "={{ $('SplitInBatches — Render 5 Cartons Per Batch').item.json.s3ArchiveBucket }}",
+        "fileName": "={{ 'asn-856/' + $('SplitInBatches — Render 5 Cartons Per Batch').item.json.shipmentId + '/SSCC_' + $('SplitInBatches — Render 5 Cartons Per Batch').item.json.sscc_18 + '_4x6.pdf' }}",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {}
+      },
+      "id": "edi-s3-archive-013",
+      "name": "AWS S3 — Archive 4x6 Carton PDF",
+      "type": "n8n-nodes-base.awsS3",
+      "typeVersion": 1,
+      "position": [3000, 360]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "edi-merge-archive-014",
+      "name": "Merge — Confirm Drive & S3 Archive",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [3300, 260]
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "id": "edi-wait-015",
+      "name": "Rate-Limit Guard (Wait 1s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [3580, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const asn = $('Validate Segment Counts & Extract Carton SSCC/GTIN').first().json;\nconst ssccList = (asn.cartons || []).map((c) => c.sscc_18);\nconst escSlack = (s) => String(s || '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/<!(?:channel|here|everyone|subteam[^>]*)>/gi, '[mention-blocked]');\n\nconst slackMessage = [\n  `:package: *EDI 856 ASN Warehouse Labels Ready*`,\n  `• Shipment ID: *${escSlack(asn.shipmentId)}* | PO: *${escSlack(asn.poNumber)}*`,\n  `• Cartons Rendered (4x6 PDF @ 203 DPI): *${asn.cartonCount}*`,\n  `• Segment & HL Audit: *${escSlack(asn.overallAuditStatus)}* (HL=${asn.hlCountComputed}) | 997 ACK: *${escSlack(asn.ack997Status)}*`,\n  `• SSCC-18 Manifest: \\`${escSlack(ssccList.slice(0, 8).join(', '))}${ssccList.length > 8 ? ' ...' : ''}\\``,\n  `• Archived to Google Drive & S3 prefix: \\`asn-856/${escSlack(asn.shipmentId)}/\\``,\n  `_Dual-Engine Pipeline: EDI Supply-Chain Bridge + Label & DocuForge (Offline Zero-429)_`,\n].join('\\n');\n\nreturn [{\n  json: {\n    status: 'LABELS_RENDERED_AND_ARCHIVED',\n    completed_at_utc: new Date().toISOString(),\n    fromWebhook: asn.fromWebhook,\n    shipmentId: asn.shipmentId,\n    poNumber: asn.poNumber,\n    cartonCount: asn.cartonCount,\n    ssccManifest: ssccList,\n    ack997Status: asn.ack997Status,\n    ack997Edi: asn.ack997Edi,\n    warehouseSlackChannel: asn.warehouseSlackChannel,\n    slackMessage,\n  },\n}];"
+      },
+      "id": "edi-code-manifest-016",
+      "name": "Compile Warehouse Print Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2700, 560]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.warehouseSlackChannel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.slackMessage }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "edi-slack-ready-017",
+      "name": "Slack — Warehouse Print Queue Ready Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2980, 560],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "edi-cond-ok-wh",
+              "leftValue": "={{ $('Compile Warehouse Print Manifest').item.json.fromWebhook }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "edi-if-ok-wh-018",
+      "name": "IF — Success Came From Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [3260, 560]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $('Compile Warehouse Print Manifest').item.json.status, shipmentId: $('Compile Warehouse Print Manifest').item.json.shipmentId, poNumber: $('Compile Warehouse Print Manifest').item.json.poNumber, cartonCount: $('Compile Warehouse Print Manifest').item.json.cartonCount, ssccManifest: $('Compile Warehouse Print Manifest').item.json.ssccManifest, ack997Status: $('Compile Warehouse Print Manifest').item.json.ack997Status, ack997Edi: $('Compile Warehouse Print Manifest').item.json.ack997Edi }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "edi-respond-ok-019",
+      "name": "Respond 200 — Return Print Manifest",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3540, 560]
+    },
+    {
+      "parameters": {
+        "jsCode": "const asn = $input.first().json || {};\nconst escSlack = (s) => String(s || '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/<!(?:channel|here|everyone|subteam[^>]*)>/gi, '[mention-blocked]');\n\nconst errLines = (asn.complianceErrors || []).slice(0, 6).map((e) => `• [${e.code}] ${e.message}`);\nconst reasonText = (asn.quarantineReasons || []).join(', ');\n\nreturn [{\n  json: {\n    status: 'QUARANTINED_CHARGEBACK_RISK',\n    quarantined_at_utc: new Date().toISOString(),\n    shipmentId: asn.shipmentId,\n    poNumber: asn.poNumber,\n    fromWebhook: asn.fromWebhook,\n    s3QuarantineBucket: asn.s3QuarantineBucket,\n    exceptionSlackChannel: asn.exceptionSlackChannel,\n    estimatedChargebackUsd: asn.estimatedChargebackUsd,\n    quarantineReasons: asn.quarantineReasons,\n    complianceErrors: asn.complianceErrors,\n    ack997Edi: asn.ack997Edi,\n    quarantinePayloadJson: JSON.stringify({\n      status: 'QUARANTINED_CHARGEBACK_RISK',\n      shipmentId: asn.shipmentId,\n      poNumber: asn.poNumber,\n      quarantineReasons: asn.quarantineReasons,\n      estimatedChargebackUsd: asn.estimatedChargebackUsd,\n      complianceErrors: asn.complianceErrors,\n      ack997Edi: asn.ack997Edi,\n    }, null, 2),\n    slackQuarantineText: [\n      `:rotating_light: *EDI 856 ASN Quarantined — Printing Halted to Prevent Chargeback*`,\n      `• Shipment: *${escSlack(asn.shipmentId)}* | PO: *${escSlack(asn.poNumber)}*`,\n      `• Reasons: \\`${escSlack(reasonText)}\\``,\n      `• Est. Retailer Chargeback Exposure: *$${Number(asn.estimatedChargebackUsd || 0).toFixed(2)}*`,\n      ...errLines.map(escSlack),\n    ].join('\\n'),\n  },\n}];"
+      },
+      "id": "edi-code-quarantine-020",
+      "name": "Build Exception Quarantine Packet",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2120, 840]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "bucketName": "={{ $json.s3QuarantineBucket }}",
+        "fileName": "={{ 'quarantine/' + $json.shipmentId + '-audit-failure.json' }}",
+        "binaryData": false,
+        "fileContent": "={{ $json.quarantinePayloadJson }}",
+        "additionalFields": {}
+      },
+      "id": "edi-s3-quarantine-021",
+      "name": "AWS S3 — Store Quarantined ASN Record",
+      "type": "n8n-nodes-base.awsS3",
+      "typeVersion": 1,
+      "position": [2400, 760]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.exceptionSlackChannel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.slackQuarantineText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "edi-slack-quarantine-022",
+      "name": "Slack — Urgent EDI Exception Quarantine Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2400, 940]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "edi-cond-quar-wh",
+              "leftValue": "={{ $('Build Exception Quarantine Packet').item.json.fromWebhook }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "edi-if-quar-wh-023",
+      "name": "IF — Quarantine Came From Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2700, 840]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'QUARANTINED_CHARGEBACK_RISK', shipmentId: $('Build Exception Quarantine Packet').item.json.shipmentId, quarantineReasons: $('Build Exception Quarantine Packet').item.json.quarantineReasons, estimatedChargebackUsd: $('Build Exception Quarantine Packet').item.json.estimatedChargebackUsd, ack997Edi: $('Build Exception Quarantine Packet').item.json.ack997Edi }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "edi-respond-422-024",
+      "name": "Respond 422 — EDI Audit Quarantined",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2980, 840]
+    },
+    {
+      "parameters": {},
+      "id": "edi-error-trigger-025",
+      "name": "Error Trigger — Catch Warehouse Failures",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [140, 1180]
+    },
+    {
+      "parameters": {
+        "jsCode": "const err = $input.first().json || {};\nconst escSlack = (s) => String(s || '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/<!(?:channel|here|everyone|subteam[^>]*)>/gi, '[mention-blocked]');\n\nreturn [{\n  json: {\n    onCallChannel: '#supply-chain-oncall',\n    slackErrorText: `:x: *EDI 856 Warehouse Pipeline Failure*\\n• Workflow: *${escSlack(err.workflow?.name || 'EDI 856 Warehouse Pipeline')}*\\n• Failed Node: \\`${escSlack(err.execution?.lastNodeExecuted || 'Unknown')}\\`\\n• Execution ID: \\`${escSlack(err.execution?.id || 'n/a')}\\`\\n• Error: ${escSlack(err.execution?.error?.message || 'Unhandled error').slice(0, 400)}`,\n  },\n}];"
+      },
+      "id": "edi-code-error-026",
+      "name": "Format Warehouse Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 1180]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.onCallChannel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.slackErrorText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": true
+        }
+      },
+      "id": "edi-slack-error-027",
+      "name": "Slack — Alert Supply Chain On-Call",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [700, 1180]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook — Ingest EDI 856 ASN": {
+      "main": [
+        [
+          {
+            "node": "Normalize Inbound EDI 856 Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger — Poll SFTP Every 15m": {
+      "main": [
+        [
+          {
+            "node": "SFTP — Download Inbound EDI 856 File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SFTP — Download Inbound EDI 856 File": {
+      "main": [
+        [
+          {
+            "node": "Extract Raw EDI From SFTP Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Raw EDI From SFTP Binary": {
+      "main": [
+        [
+          {
+            "node": "Normalize Inbound EDI 856 Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Inbound EDI 856 Payload": {
+      "main": [
+        [
+          {
+            "node": "EDI Supply-Chain Bridge — Parse & Audit X12 856",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EDI Supply-Chain Bridge — Parse & Audit X12 856": {
+      "main": [
+        [
+          {
+            "node": "Validate Segment Counts & Extract Carton SSCC/GTIN",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Segment Counts & Extract Carton SSCC/GTIN": {
+      "main": [
+        [
+          {
+            "node": "IF — Segment Audit & SSCC Validation Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Segment Audit & SSCC Validation Passed?": {
+      "main": [
+        [
+          {
+            "node": "Split Out Valid Cartons",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Exception Quarantine Packet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out Valid Cartons": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches — Render 5 Cartons Per Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SplitInBatches — Render 5 Cartons Per Batch": {
+      "main": [
+        [
+          {
+            "node": "Compile Warehouse Print Manifest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label & DocuForge — Render ZPL to 4x6 PDF (Raw Binary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label & DocuForge — Render ZPL to 4x6 PDF (Raw Binary)": {
+      "main": [
+        [
+          {
+            "node": "Google Drive — Archive 4x6 Carton PDF",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "AWS S3 — Archive 4x6 Carton PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive — Archive 4x6 Carton PDF": {
+      "main": [
+        [
+          {
+            "node": "Merge — Confirm Drive & S3 Archive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AWS S3 — Archive 4x6 Carton PDF": {
+      "main": [
+        [
+          {
+            "node": "Merge — Confirm Drive & S3 Archive",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge — Confirm Drive & S3 Archive": {
+      "main": [
+        [
+          {
+            "node": "Rate-Limit Guard (Wait 1s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate-Limit Guard (Wait 1s)": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches — Render 5 Cartons Per Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Warehouse Print Manifest": {
+      "main": [
+        [
+          {
+            "node": "Slack — Warehouse Print Queue Ready Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Warehouse Print Queue Ready Alert": {
+      "main": [
+        [
+          {
+            "node": "IF — Success Came From Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Success Came From Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 — Return Print Manifest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Build Exception Quarantine Packet": {
+      "main": [
+        [
+          {
+            "node": "AWS S3 — Store Quarantined ASN Record",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack — Urgent EDI Exception Quarantine Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Urgent EDI Exception Quarantine Alert": {
+      "main": [
+        [
+          {
+            "node": "IF — Quarantine Came From Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Quarantine Came From Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Respond 422 — EDI Audit Quarantined",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Error Trigger — Catch Warehouse Failures": {
+      "main": [
+        [
+          {
+            "node": "Format Warehouse Error Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Warehouse Error Context": {
+      "main": [
+        [
+          {
+            "node": "Slack — Alert Supply Chain On-Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York"
+  },
+  "versionId": "1.0.2",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "edi-856-to-zpl-warehouse-pipeline-v1-0-2"
+  },
+  "tags": [
+    { "name": "EDI 856 ASN" },
+    { "name": "ZPL" },
+    { "name": "GS1-128" },
+    { "name": "3PL Warehouse" },
+    { "name": "AWS S3" },
+    { "name": "Apify" }
+  ]
+}

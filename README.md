@@ -22,6 +22,7 @@ See [`mcp-client-configs/claude-and-cursor.json`](./mcp-client-configs/claude-an
 ## Free n8n Cloud Workflows
 
 Import directly from `n8n-templates/`:
+- `02-edi-856-to-zpl-warehouse-pipeline.json` — Enterprise 31-node dual-meter pipeline chaining EDI Supply-Chain Bridge (X12 856 parse, SSCC-18 audit & S3 quarantine) + Label & DocuForge (`rawBinary=true` 4×6 PDF render), parallel Google Drive & AWS S3 archival, Slack manifest & `Error Trigger`.
 - `shopify-erp-zpl-batch-to-4x6-pdf-warehouse-print.json`
 - `csv-webhook-batch-commercial-invoice-gs1-carton-labels.json`
 - `edi-856-asn-to-gs1-128-zpl-carton-labels.json`

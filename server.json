@@ -1,12 +1,26 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
-  "name": "io.github.maffiay/label-docuforge-mcp",
-  "description": "Offline Zebra ZPL II thermal label compiler (4x6 PDF/PNG, zero Labelary 429 limits), Mod-10 verified GS1-128 & SSCC-18 carton labels, and AcroForm PDF batch filler via Apify Hosted MCP.",
-  "version": "1.0.0",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Maffiay/label-docuforge-mcp",
+  "title": "Label & DocuForge | ZPL Thermal Label, GS1-128 & AcroForm PDF MCP",
+  "description": "Offline Zebra ZPL II to 4x6 PDF/PNG compiler, GS1-128/SSCC-18 carton labels & AcroForm PDF MCP.",
+  "version": "1.0.2",
+  "websiteUrl": "https://apify.com/recallradar-hq/label-docuforge-zpl-pdf",
+  "repository": {
+    "url": "https://github.com/Maffiay/label-docuforge-mcp",
+    "source": "github"
+  },
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf"
+      "url": "https://mcp.apify.com/?actors=recallradar-hq/label-docuforge-zpl-pdf",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Apify API token formatted as 'Bearer <APIFY_API_TOKEN>' (or use Apify OAuth).",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
     }
   ]
 }
