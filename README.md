@@ -1,5 +1,8 @@
 # Label & DocuForge MCP Server — Offline ZPL Thermal Labels, GS1-128 & AcroForm PDF
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/maffiay/label-docuforge-mcp)
+[![M8ven Score](https://m8ven.ai/badge/mcp/maffiay/label-docuforge-mcp)](https://m8ven.ai/mcp/maffiay/label-docuforge-mcp?s=readme)
+
 Hosted Streamable HTTP MCP Server powered by [Apify](https://apify.com/recallradar-hq/label-docuforge-zpl-pdf) (`$5/month` free Apify credits included).
 
 ## Hosted MCP Endpoint
